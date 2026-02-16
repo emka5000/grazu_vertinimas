@@ -1,0 +1,360 @@
+---
+title: "Aktyvų analizė"
+author: "Emilė Kavaliauskaitė, Greta Šiaurytė"
+date: "2025-12-18"
+output:
+  pdf_document: default
+  html_document:
+    df_print: paged
+---
+\newpage
+
+```{r echo=FALSE, warning=FALSE, include = FALSE}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(lubridate)
+
+df1 <- read_excel("rokiskio_suris.xlsx")
+df2 <- read_excel("vilkyskiu_pienine.xlsx")
+df3 <- read_excel("pieno_zvaigzdes.xlsx")
+
+rokiskis <- df1 %>% 
+  select(Data, close = 'Uždarymo kaina')
+rokiskis$Data <- as.Date(rokiskis$Data)
+
+zvaigzdes <- df3 %>% 
+  select(Data, close = 'Uždarymo kaina')
+zvaigzdes$Data <- as.Date(zvaigzdes$Data)
+
+vilkyskiu <- df2 %>% 
+  select(Data = Date, close = 'Close price')
+vilkyskiu$Data <- as.Date(vilkyskiu$Data)
+
+grazos <- rokiskis %>% 
+  full_join(vilkyskiu, by = "Data") %>% 
+  full_join(zvaigzdes, by = "Data") %>% 
+  select(data = Data, rokiskio_suris = close.x,
+         vilkyskiu_pienine = close.y,
+         pieno_zvaigzdes = close) %>%
+  arrange(data)
+
+dat <- grazos %>% 
+  mutate(rokiskio_graza = (rokiskio_suris / lag(rokiskio_suris) - 1) * 100 + 4.41,
+         vilkyskiu_graza = (vilkyskiu_pienine / lag(vilkyskiu_pienine) - 1) * 100 + 4.80,
+         zvaigzdziu_graza = (pieno_zvaigzdes / lag(pieno_zvaigzdes) - 1) * 100 + 8.86) %>%
+  drop_na() %>% 
+  select(data, rokiskio_graza, vilkyskiu_graza, zvaigzdziu_graza)
+
+rf <- 2
+```
+
+## Skaitinės charakteristikos
+- Vidurkiai
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+mu1 <- mean(dat$rokiskio_graza, na.rm = TRUE)
+mu2 <- mean(dat$vilkyskiu_graza, na.rm = TRUE)
+mu3 <- mean(dat$zvaigzdziu_graza, na.rm = TRUE)
+
+mu_vek <- matrix(c(mu1, mu2, mu3), nrow = 1, ncol = 3)
+
+vidurkiai <- c(
+  "Rokiškio sūris" = mu1,
+  "Vilkiškių pieninė" = mu2,
+  "Pieno žvaigždės" = mu3)
+
+vidurkiai
+```
+- Dispersijos
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+sigma1 <- var(dat$rokiskio_graza, na.rm = TRUE)
+sigma2 <- var(dat$vilkyskiu_graza, na.rm = TRUE)
+sigma3 <- var(dat$zvaigzdziu_graza, na.rm = TRUE)
+
+sigma2_vek <- matrix(c(sigma1, sigma2, sigma3), nrow = 1, ncol = 3)
+
+dispersijos <- c(
+  "Rokiškio sūris" = sigma1,
+  "Vilkiškių pieninė" = sigma2,
+  "Pieno žvaigždės" = sigma3)
+
+dispersijos
+```
+- Kovariacijų matrica
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+cov12 <- cov(dat$rokiskio_graza, dat$vilkyskiu_graza)
+cov13 <- cov(dat$rokiskio_graza, dat$zvaigzdziu_graza)
+cov23 <- cov(dat$vilkyskiu_graza, dat$zvaigzdziu_graza)
+
+kov_mat <- matrix(c(
+  sigma1, cov12, cov13,
+  cov12, sigma2, cov23,
+  cov13, cov23, sigma3
+), nrow = 3, ncol = 3, byrow = TRUE)
+
+kov_mat
+```
+- Atvirkštinė kovariacijų matrica
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+atv_kov_mat <- solve(kov_mat)
+
+atv_kov_mat
+```
+- Nerizikingų palūkanų norma - 2%
+
+## Suformuoti portfeliai
+Naudota formulė: $\mathbb{B}^T = \left( \Sigma^{-1} \boldsymbol{\mu}^T, \, \Sigma^{-1} \mathbb{I}^T \right) 
+\begin{pmatrix} 
+\boldsymbol{\mu} \Sigma^{-1} \boldsymbol{\mu}^T & \boldsymbol{\mu} \Sigma^{-1} \mathbb{I}^T \\ 
+\mathbb{I} \Sigma^{-1} \boldsymbol{\mu}^T & \mathbb{I} \Sigma^{-1} \mathbb{I}^T 
+\end{pmatrix}^{-1} 
+\begin{pmatrix} \mu_0 \\ 1 \end{pmatrix}$
+```{r echo=TRUE, warning=FALSE, include = TRUE}
+n <- nrow(atv_kov_mat)
+
+vnt_eil <- matrix(1, ncol = n, nrow = 1)
+
+p <- atv_kov_mat %*% t(vnt_eil)
+a <- atv_kov_mat %*% t(mu_vek)
+
+P <- cbind(p, a)
+
+p <- as.numeric(vnt_eil %*% atv_kov_mat %*% t(vnt_eil))
+a <- as.numeric(vnt_eil %*% atv_kov_mat %*% t(mu_vek))
+t <- as.numeric(mu_vek %*% atv_kov_mat %*% t(vnt_eil))
+k <- as.numeric(mu_vek %*% atv_kov_mat %*% t(mu_vek))
+
+A <- matrix(c(p, a, t, k), nrow = 2, ncol = 2)
+
+TR <- P %*% solve(A)
+
+mu_0 <- seq(-2, 16, length.out = 100)
+rezultatai <- matrix(0, nrow = length(mu_0), ncol = n)
+
+for (i in 1:length(mu_0)) {
+  K <- matrix(c(1, mu_0[i]), nrow = 2, ncol = 1)
+  
+  w <- TR %*% K
+  
+  rezultatai[i, 1:n] <- w[, 1]
+}
+m <- nrow(rezultatai)
+
+rezultatai_su <- matrix(0, nrow = m, ncol = 5)
+
+rezultatai_su[, 1:3] <- rezultatai
+
+for (i in 1:m) {
+  w <- matrix(rezultatai[i, ], nrow = 1, ncol = 3)
+  
+  rezultatai_su[i, 4] <- w %*% t(mu_vek)
+  dispersija <- w %*% kov_mat %*% t(w)
+  rezultatai_su[i, 5] <- as.numeric(sqrt(dispersija))
+}
+
+plot(rezultatai_su[, 5], rezultatai_su[, 4],
+     main = "Markovo kulka",
+     xlab = "Rizika (%)",
+     ylab = "Tikėtina grąža (%)")
+```
+
+## Mažiausios dispersijos portfelis
+Naudota formulė: $\mathbb{B}^T = \frac{\Sigma^{-1} \mathbb{I}^T}{\mathbb{I} \Sigma^{-1} \mathbb{I}^T}$
+```{r echo=TRUE, warning=FALSE, include = TRUE}
+min_var <- function(atv_kov_mat) {
+  n <- nrow(atv_kov_mat)
+  vnt_eil <- matrix(1, ncol = n, nrow = 1)
+  
+  a <- atv_kov_mat %*% t(vnt_eil)
+  b <- as.numeric(vnt_eil %*% a)
+  
+  return(a / b)
+}
+```
+
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+min_var_portfelis <- min_var(atv_kov_mat)
+
+min_port_svoriai <- data.frame(
+  Įmonė = c("Rokiškio sūris", "Vilkyškių pieninė", "Pieno žvaigždės", "Suma"),
+  Svoris = c(min_var_portfelis[,1], sum(min_var_portfelis))
+)
+
+min_mu <- as.numeric(t(min_var_portfelis) %*% t(mu_vek))
+min_sigma2 <- as.numeric(t(min_var_portfelis) %*% kov_mat %*% min_var_portfelis)
+
+min_port_svoriai
+
+l <- c(
+  "Grąža" = min_mu,
+  "Dispersija" = min_sigma2)
+l
+```
+
+## Didžiausio pelno-rizikos koeficiento portfelis
+Naudota formulė: $\mathbb{B}^T = \frac{\Sigma^{-1} \tilde{\boldsymbol{\mu}}^T}{\mathbb{I} \Sigma^{-1} \tilde{\boldsymbol{\mu}}^T}$
+```{r echo=TRUE, warning=FALSE, include = TRUE}
+max_sharpe <- function(atv_cov_mat, mu_vec, rf) {
+  vnt_vec <- as.matrix(t(rep(1, length(mu_vec))))
+  mu_koreguotas_vec <- t(mu_vec - rf) 
+  
+  a <- atv_cov_mat %*% mu_koreguotas_vec
+  b <- as.numeric(vnt_vec %*% a)
+  
+  return(a/b)
+}
+```
+
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+max_sharpe_portfelis <- max_sharpe(atv_kov_mat, mu_vek, rf)
+
+max_port_svoriai <- data.frame(
+  Įmonė = c("Rokiškio sūris", "Vilkyškių pieninė", "Pieno žvaigždės", "Suma"),
+  Svoris = c(max_sharpe_portfelis[,1], sum(max_sharpe_portfelis))
+)
+
+max_mu <- as.numeric(t(max_sharpe_portfelis) %*% t(mu_vek))
+max_sigma2 <- as.numeric(t(max_sharpe_portfelis) %*% kov_mat %*% max_sharpe_portfelis)
+
+max_port_svoriai
+
+k <- c(
+  "Grąža" = max_mu,
+  "Dispersija" = max_sigma2)
+k
+```
+## Vizualizacija
+
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+opt_mu <- max_mu
+opt_sigma <- sqrt(max_sigma2)
+
+plot(rezultatai_su[, 5], rezultatai_su[, 4],
+     type = "l", col = "black", lwd = 2.5,
+     xlab = "Rizika (%)",
+     ylab = "Tikėtina grąža (%)",
+     main = "Portfeliai",
+     xlim = c(0, max(rezultatai_su[, 5]) * 1.1),
+     ylim = c(min(rezultatai_su[, 4]) * 0.9, 
+              max(rezultatai_su[, 4]) * 1.1),
+     panel.first = grid())
+
+points(0, rf, pch = 19, col = "#90EE90", cex = 1.5)
+
+points(sqrt(min_sigma2), min_mu, pch = 19, col = "#CA56EB", cex = 1.5)
+
+points(opt_sigma, opt_mu, pch = 19, col = "red", cex = 1.5)
+
+legend("bottomright",
+       legend = c("Suformuoti portfeliai", 
+                  "Nerizikingas (rf)",
+                  "Min. dispersijos portfelis",
+                  "Maks. Sharpe portfelis"),
+       col = c("black", "#90EE90", "#CA56EB", "red"),
+       lty = c(1, NA, NA, NA),         
+       pch = c(NA, 19, 19, 19),       
+       lwd = c(2, NA, NA, NA),
+       cex = 0.8,                          
+       bg = "white")
+```
+
+## CAL ir efektyvumo frontas
+Naudota formulė: $$
+\mu = \frac{\mu_M - r_f}{\sigma_M} \cdot \sigma + r_f
+$$
+```{r echo=TRUE, warning=FALSE, include = TRUE}
+CAL_sigma <- ((rezultatai_su[, 4] - rf) / (opt_mu - rf)) * opt_sigma
+```
+
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+CAL_sigma <- ((rezultatai_su[, 4] - rf) / (opt_mu - rf)) * opt_sigma
+
+min_idx <- which.min(abs(rezultatai_su[, 5] - sqrt(min_sigma2)))
+
+plot(rezultatai_su[, 5], rezultatai_su[, 4],
+     type = "n",
+     xlab = "Rizika (%)",
+     ylab = "Tikėtina grąža (%)",
+     main = "CAL ir efektyvumo frontas",
+     xlim = c(0, max(rezultatai_su[, 5]) * 1.1),
+     ylim = c(min(rezultatai_su[, 4]) * 0.9, 
+              max(rezultatai_su[, 4]) * 1.1),
+     panel.first = grid())
+
+lines(rezultatai_su[1:min_idx, 5], rezultatai_su[1:min_idx, 4],
+      col = "gray", lwd = 2)
+
+lines(rezultatai_su[min_idx:nrow(rezultatai_su), 5], 
+      rezultatai_su[min_idx:nrow(rezultatai_su), 4],
+      col = "black", lwd = 2.5)
+
+lines(CAL_sigma, rezultatai_su[, 4], 
+      col = "red", lwd = 2, lty = 2)
+
+points(0, rf, pch = 19, col = "#90EE90", cex = 1.5)
+
+points(sqrt(min_sigma2), min_mu, pch = 19, col = "#CA56EB", cex = 1.5)
+
+points(opt_sigma, opt_mu, pch = 19, col = "red", cex = 1.5)
+
+legend("bottomright",
+       legend = c("Suformuoti portfeliai",
+                  "Efektyvumo frontas", 
+                  "CAL", 
+                  "Nerizikingas (rf)",
+                  "Min. dispersijos portfelis",
+                  "Maks. Sharpe portfelis"),
+       col = c("gray", "black", "red", "#90EE90", "#CA56EB", "red"),
+       lty = c(1, 1, 2, NA, NA, NA),        
+       pch = c(NA, NA, NA, 19, 19, 19),    
+       lwd = c(2, 2, 2, NA, NA),
+       cex = 0.8,                         
+       bg = "white")
+```
+
+## Pasirinktas portfelis
+
+```{r echo=FALSE, warning=FALSE, include = TRUE}
+plot(rezultatai_su[, 5], rezultatai_su[, 4],
+     type = "n",
+     xlab = "Rizika (%)",
+     ylab = "Tikėtina grąža (%)",
+     main = "Pasirinktas portfelis",
+     xlim = c(0, max(rezultatai_su[, 5]) * 1.1),
+     ylim = c(min(rezultatai_su[, 4]) * 0.9, 
+              max(rezultatai_su[, 4]) * 1.1),
+     panel.first = grid())
+
+lines(rezultatai_su[1:min_idx, 5], rezultatai_su[1:min_idx, 4],
+      col = "gray", lwd = 2)
+
+lines(rezultatai_su[min_idx:nrow(rezultatai_su), 5], 
+      rezultatai_su[min_idx:nrow(rezultatai_su), 4],
+      col = "black", lwd = 2.5)
+
+lines(CAL_sigma, rezultatai_su[, 4], 
+      col = "red", lwd = 2, lty = 2)
+
+points(0, rf, pch = 19, col = "#90EE90", cex = 1.5)
+
+points(sqrt(min_sigma2), min_mu, pch = 19, col = "#CA56EB", cex = 1.5)
+
+points(opt_sigma, opt_mu, pch = 19, col = "red", cex = 1.5)
+
+points(rezultatai_su[88, 5], rezultatai_su[88, 4], pch = 19, col = "#FFDE59", cex = 1.5)
+
+legend("bottomright",
+       legend = c("Suformuoti portfeliai",
+                  "Efektyvumo frontas", 
+                  "CAL", 
+                  "Nerizikingas (rf)",
+                  "Min. dispersijos portfelis",
+                  "Maks. Sharpe portfelis",
+                  "Pasirinktas portfelis"),
+       col = c("gray", "black", "red", "#90EE90", "#CA56EB", "red", "#FDE59d"),
+       lty = c(1, 1, 2, NA, NA, NA, NA),        
+       pch = c(NA, NA, NA, 19, 19, 19, 19),    
+       lwd = c(2, 2, 2, NA, NA, NA),
+       cex = 0.8,                         
+       bg = "white")
+```
